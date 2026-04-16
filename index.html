@@ -1,0 +1,864 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>NEON RUSH</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: #000;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      height: 100vh;
+      overflow: hidden;
+      font-family: 'Courier New', monospace;
+      touch-action: none;
+    }
+    canvas { display: block; image-rendering: pixelated; }
+
+    #ui-overlay {
+      position: absolute;
+      top: 0; left: 0; right: 0; bottom: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      pointer-events: none;
+    }
+
+    #score-display {
+      margin-top: 18px;
+      color: #0ff;
+      font-size: 22px;
+      font-weight: bold;
+      letter-spacing: 4px;
+      text-shadow: 0 0 10px #0ff, 0 0 20px #0ff;
+      opacity: 0.92;
+    }
+
+    #combo-display {
+      margin-top: 6px;
+      color: #f0f;
+      font-size: 14px;
+      letter-spacing: 3px;
+      text-shadow: 0 0 8px #f0f;
+      min-height: 20px;
+      transition: opacity 0.3s;
+    }
+
+    #screen-overlay {
+      position: absolute;
+      top: 0; left: 0; right: 0; bottom: 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      background: rgba(0,0,0,0.82);
+      color: #fff;
+      pointer-events: all;
+      cursor: pointer;
+    }
+
+    #screen-overlay h1 {
+      font-size: clamp(32px, 8vw, 64px);
+      letter-spacing: 8px;
+      color: #0ff;
+      text-shadow: 0 0 20px #0ff, 0 0 40px #0ff, 0 0 60px #08f;
+      margin-bottom: 16px;
+    }
+
+    #screen-overlay .tagline {
+      color: #f0f;
+      font-size: clamp(11px, 2.5vw, 16px);
+      letter-spacing: 4px;
+      text-shadow: 0 0 10px #f0f;
+      margin-bottom: 40px;
+    }
+
+    #screen-overlay .prompt {
+      color: #0ff;
+      font-size: clamp(12px, 2.8vw, 18px);
+      letter-spacing: 3px;
+      animation: blink 1.1s infinite;
+    }
+
+    #screen-overlay .final-score {
+      color: #ff0;
+      font-size: clamp(14px, 3.5vw, 22px);
+      letter-spacing: 4px;
+      text-shadow: 0 0 12px #ff0;
+      margin-bottom: 10px;
+    }
+
+    #screen-overlay .best-score {
+      color: #f80;
+      font-size: clamp(11px, 2.5vw, 15px);
+      letter-spacing: 3px;
+      margin-bottom: 30px;
+    }
+
+    #hint-bar {
+      position: absolute;
+      bottom: 24px;
+      color: rgba(0,255,255,0.35);
+      font-size: 11px;
+      letter-spacing: 2px;
+      pointer-events: none;
+    }
+
+    @keyframes blink {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.2; }
+    }
+
+    #tap-zones {
+      position: absolute;
+      top: 0; left: 0; right: 0; bottom: 0;
+      display: flex;
+      pointer-events: all;
+    }
+    #tap-left  { flex: 1; }
+    #tap-right { flex: 1; }
+    #tap-zones.hidden { display: none; }
+  </style>
+</head>
+<body>
+
+<canvas id="gameCanvas"></canvas>
+
+<div id="ui-overlay">
+  <div id="score-display">00000</div>
+  <div id="combo-display"></div>
+</div>
+
+<div id="screen-overlay" id="startScreen">
+  <h1>NEON RUSH</h1>
+  <div class="tagline">SYNTHWAVE SURVIVAL</div>
+  <div class="prompt">TAP TO START</div>
+</div>
+
+<div id="tap-zones" class="hidden">
+  <div id="tap-left"></div>
+  <div id="tap-right"></div>
+</div>
+
+<div id="hint-bar">SWIPE  OR  TAP SIDES  TO  SWITCH  LANES</div>
+
+<script>
+// ─── CANVAS SETUP ─────────────────────────────────────────────────────────────
+const canvas = document.getElementById('gameCanvas');
+const ctx    = canvas.getContext('2d');
+
+let W, H;
+function resize() {
+  const maxW = Math.min(window.innerWidth,  500);
+  const maxH = Math.min(window.innerHeight, 900);
+  const ratio = Math.min(maxW / 360, maxH / 640);
+  W = canvas.width  = Math.round(360 * ratio);
+  H = canvas.height = Math.round(640 * ratio);
+  canvas.style.width  = W + 'px';
+  canvas.style.height = H + 'px';
+  if (game) game.resize();
+}
+window.addEventListener('resize', resize);
+
+// ─── CONSTANTS ────────────────────────────────────────────────────────────────
+const LANES       = 3;
+const LANE_W      = () => W / LANES;
+const LANE_X      = i  => LANE_W() * i + LANE_W() / 2;
+const HORIZON_Y   = () => H * 0.32;
+const ROAD_BOTTOM = () => H * 0.92;
+const CAR_W       = () => LANE_W() * 0.52;
+const CAR_H       = () => H * 0.095;
+const CAR_Y       = () => ROAD_BOTTOM() - CAR_H() * 0.6;
+
+const COLORS = {
+  bg:        '#05001a',
+  road:      '#0a0020',
+  laneEdge:  '#3300ff',
+  laneGlow:  '#6600ff',
+  car:       '#00eeff',
+  carGlow:   '#00aaff',
+  obsA:      '#ff0066',
+  obsB:      '#ff6600',
+  obsC:      '#ffcc00',
+  neonPink:  '#ff00ff',
+  neonCyan:  '#00ffff',
+  neonYel:   '#ffff00',
+  grid:      'rgba(80,0,200,0.25)',
+  sky1:      '#0d003b',
+  sky2:      '#200050',
+  sun:       '#ff2288',
+};
+
+// ─── UTILS ────────────────────────────────────────────────────────────────────
+const lerp    = (a, b, t) => a + (b - a) * t;
+const clamp   = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const rand    = (lo, hi) => lo + Math.random() * (hi - lo);
+const randInt = (lo, hi) => Math.floor(rand(lo, hi + 1));
+
+// ─── PSEUDO-BEAT CLOCK ────────────────────────────────────────────────────────
+// Simulates a 128 BPM beat without audio (so it works without a sound file)
+const BPM        = 128;
+const BEAT_MS    = 60000 / BPM;        // ~469 ms
+let   beatClock  = 0;                  // elapsed ms this beat
+let   beatCount  = 0;
+let   beatPulse  = 0;                  // 0→1 flash each beat
+
+// ─── GAME STATE ───────────────────────────────────────────────────────────────
+const STATE = { MENU: 0, PLAY: 1, DEAD: 2 };
+
+class Game {
+  constructor() {
+    this.state     = STATE.MENU;
+    this.lane      = 1;           // current lane index 0-2
+    this.targetX   = LANE_X(1);
+    this.carX      = LANE_X(1);
+    this.score     = 0;
+    this.bestScore = parseInt(localStorage.getItem('neonrush_best') || '0');
+    this.combo     = 0;
+    this.speed     = 0;           // normalized 0-1 road speed
+    this.obstacles = [];
+    this.particles = [];
+    this.stars     = this._makeStars(60);
+    this.gridLines = [];
+    this.deathTimer= 0;
+    this.inputBuf  = null;        // buffered lane direction
+    this.inputBufTimer = 0;
+    this.crashAnim = 0;
+    this.lastTime  = 0;
+    this.laneFlash = [0, 0, 0];   // flash per-lane on switch
+    this.screenPulse = 0;
+    this.spawnTimer  = 0;
+    this.spawnInterval = 1.8;     // seconds between spawns
+    this.beatPatternIdx = 0;
+    this._buildPatterns();
+  }
+
+  resize() {
+    this.carX = this.targetX = LANE_X(this.lane);
+  }
+
+  _makeStars(n) {
+    return Array.from({length: n}, () => ({
+      x: Math.random(),
+      y: Math.random() * 0.55,
+      r: rand(0.5, 2.2),
+      bright: rand(0.4, 1),
+    }));
+  }
+
+  _buildPatterns() {
+    // Obstacle pattern library — each entry is an array of lane indices to block
+    // Player must be in the NOT-blocked lane(s)
+    this.patterns = [
+      [[0],[1],[2]],                        // solo blockers
+      [[0,1],[1,2],[0,2]],                  // double blockers (1 gap)
+      [[0],[2],[1],[0]],                    // zigzag
+      [[1],[0],[1],[2]],                    // center weave
+      [[0,2],[1],[0,2],[1]],               // strobe
+    ];
+    this.patternQueue = [];
+  }
+
+  _nextObstacle() {
+    if (this.patternQueue.length === 0) {
+      const pat = this.patterns[randInt(0, this.patterns.length - 1)];
+      this.patternQueue.push(...pat.map(lanes => ({ lanes, delay: 0 })));
+      // stagger within pattern
+      this.patternQueue.forEach((p, i) => p.delay = i * (this.spawnInterval * 0.45));
+    }
+    return this.patternQueue.shift();
+  }
+
+  start() {
+    this.state     = STATE.PLAY;
+    this.lane      = 1;
+    this.carX      = this.targetX = LANE_X(1);
+    this.score     = 0;
+    this.combo     = 0;
+    this.speed     = 0.18;
+    this.obstacles = [];
+    this.particles = [];
+    this.crashAnim = 0;
+    this.deathTimer= 0;
+    this.spawnTimer= 0;
+    this.spawnInterval = 1.8;
+    this.patternQueue  = [];
+    this.screenPulse   = 0;
+    this.laneFlash     = [0,0,0];
+    this._buildPatterns();
+    document.getElementById('screen-overlay').style.display = 'none';
+    document.getElementById('tap-zones').classList.remove('hidden');
+  }
+
+  die() {
+    this.state     = STATE.DEAD;
+    this.crashAnim = 1;
+    this.deathTimer= 0;
+    if (this.score > this.bestScore) {
+      this.bestScore = this.score;
+      localStorage.setItem('neonrush_best', this.bestScore);
+    }
+    this._spawnCrashParticles();
+    document.getElementById('tap-zones').classList.add('hidden');
+    // Show death screen after brief delay
+    setTimeout(() => this._showDeathScreen(), 900);
+  }
+
+  _showDeathScreen() {
+    const el = document.getElementById('screen-overlay');
+    el.innerHTML = `
+      <h1>CRASH</h1>
+      <div class="tagline">YOU LOST CONTROL</div>
+      <div class="final-score">SCORE  ${String(Math.floor(this.score)).padStart(5,'0')}</div>
+      <div class="best-score">BEST  ${String(this.bestScore).padStart(5,'0')}</div>
+      <div class="prompt">TAP TO RETRY</div>
+    `;
+    el.style.display = 'flex';
+  }
+
+  move(dir) {
+    if (this.state !== STATE.PLAY) return;
+    const newLane = clamp(this.lane + dir, 0, LANES - 1);
+    if (newLane !== this.lane) {
+      this.lane = newLane;
+      this.targetX = LANE_X(this.lane);
+      this.laneFlash[this.lane] = 1;
+      // combo: small bonus if near a beat
+      if (beatClock < 120 || beatClock > BEAT_MS - 100) {
+        this.combo++;
+        this.screenPulse = Math.min(this.screenPulse + 0.3, 1);
+      }
+    } else {
+      // buffer the input
+      this.inputBuf = dir;
+      this.inputBufTimer = 120;
+    }
+  }
+
+  update(dt) {
+    if (this.state !== STATE.PLAY) {
+      if (this.state === STATE.DEAD) {
+        this.crashAnim = Math.max(0, this.crashAnim - dt * 1.8);
+      }
+      return;
+    }
+
+    // Beat clock
+    beatClock += dt * 1000;
+    if (beatClock >= BEAT_MS) {
+      beatClock -= BEAT_MS;
+      beatCount++;
+      beatPulse = 1;
+      this.screenPulse = Math.max(this.screenPulse, 0.25);
+    }
+    beatPulse = Math.max(0, beatPulse - dt * 4);
+    this.screenPulse = Math.max(0, this.screenPulse - dt * 2.5);
+
+    // Score & speed
+    this.score += dt * 12 * (1 + this.speed * 2);
+    this.speed  = clamp(0.18 + this.score / 18000, 0.18, 1.1);
+    this.spawnInterval = clamp(1.8 - this.score / 8000, 0.62, 1.8);
+
+    // Buffered input
+    if (this.inputBuf !== null) {
+      this.inputBufTimer -= dt * 1000;
+      const newLane = clamp(this.lane + this.inputBuf, 0, LANES - 1);
+      if (newLane !== this.lane) {
+        this.lane = newLane;
+        this.targetX = LANE_X(this.lane);
+        this.laneFlash[this.lane] = 1;
+      }
+      if (this.inputBufTimer <= 0) this.inputBuf = null;
+    }
+
+    // Car X lerp
+    const lerpSpeed = clamp(8 + this.speed * 6, 8, 18);
+    this.carX = lerp(this.carX, this.targetX, dt * lerpSpeed);
+
+    // Lane flash decay
+    for (let i = 0; i < LANES; i++) {
+      this.laneFlash[i] = Math.max(0, this.laneFlash[i] - dt * 5);
+    }
+
+    // Spawn obstacles
+    this.spawnTimer -= dt;
+    if (this.spawnTimer <= 0) {
+      const obs = this._nextObstacle();
+      this.spawnTimer = obs.delay > 0 ? obs.delay : this.spawnInterval * (0.85 + Math.random() * 0.3);
+      obs.lanes.forEach(lane => {
+        this.obstacles.push({
+          lane,
+          x: LANE_X(lane),
+          y: HORIZON_Y() - 10,
+          w: LANE_W() * 0.78,
+          h: H * 0.055,
+          color: [COLORS.obsA, COLORS.obsB, COLORS.obsC][randInt(0,2)],
+          passed: false,
+        });
+      });
+    }
+
+    // Move obstacles
+    const roadLen = ROAD_BOTTOM() - HORIZON_Y();
+    for (let i = this.obstacles.length - 1; i >= 0; i--) {
+      const o = this.obstacles[i];
+      // perspective: y progress 0→1 as obstacle moves from horizon to bottom
+      const prog = (o.y - HORIZON_Y()) / roadLen;
+      const perspSpeed = 0.6 + prog * 3.4;
+      o.y += dt * H * this.speed * perspSpeed * 0.72;
+
+      // perspective scale
+      o.scaleX = lerp(0.18, 1, prog);
+      o.scaleY = lerp(0.12, 1, prog);
+      o.drawX  = lerp(W / 2, o.x, prog);
+
+      // Passed detection
+      if (!o.passed && o.y > CAR_Y() - CAR_H()) {
+        o.passed = true;
+        this.score += 50 * (1 + this.combo * 0.1);
+        this._spawnPassParticles(o);
+      }
+
+      // Collision
+      if (!o.dead && o.y + o.h * o.scaleY > CAR_Y() - CAR_H() * 0.45
+                  && o.y < CAR_Y() + CAR_H() * 0.3) {
+        const carLeft  = this.carX - CAR_W() * 0.38;
+        const carRight = this.carX + CAR_W() * 0.38;
+        const obsLeft  = o.drawX - o.w * o.scaleX * 0.42;
+        const obsRight = o.drawX + o.w * o.scaleX * 0.42;
+        if (carRight > obsLeft && carLeft < obsRight) {
+          o.dead = true;
+          this.die();
+          return;
+        }
+      }
+
+      if (o.y > H + 40) this.obstacles.splice(i, 1);
+    }
+
+    // Particles
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const p = this.particles[i];
+      p.x  += p.vx * dt;
+      p.y  += p.vy * dt;
+      p.vy += 200 * dt;
+      p.life -= dt * p.decay;
+      if (p.life <= 0) this.particles.splice(i, 1);
+    }
+
+    // Combo decay
+    if (beatCount % 8 === 0 && beatClock < 20) {
+      this.combo = Math.max(0, this.combo - 1);
+    }
+
+    // Update UI
+    document.getElementById('score-display').textContent =
+      String(Math.floor(this.score)).padStart(5, '0');
+    const comboEl = document.getElementById('combo-display');
+    if (this.combo >= 3) {
+      comboEl.textContent = `COMBO × ${this.combo}`;
+      comboEl.style.opacity = 1;
+    } else {
+      comboEl.style.opacity = 0;
+    }
+  }
+
+  _spawnPassParticles(obs) {
+    for (let i = 0; i < 8; i++) {
+      this.particles.push({
+        x: obs.drawX + rand(-obs.w * 0.3, obs.w * 0.3),
+        y: obs.y,
+        vx: rand(-80, 80),
+        vy: rand(-120, -40),
+        color: obs.color,
+        r: rand(2, 5),
+        life: 1,
+        decay: rand(1.5, 3),
+      });
+    }
+  }
+
+  _spawnCrashParticles() {
+    const cx = this.carX, cy = CAR_Y();
+    for (let i = 0; i < 40; i++) {
+      const angle = rand(0, Math.PI * 2);
+      const speed = rand(60, 360);
+      this.particles.push({
+        x: cx + rand(-CAR_W()*0.3, CAR_W()*0.3),
+        y: cy + rand(-CAR_H()*0.3, CAR_H()*0.3),
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - 80,
+        color: [COLORS.car, COLORS.carGlow, '#ffffff', COLORS.neonPink][randInt(0,3)],
+        r: rand(2, 8),
+        life: 1,
+        decay: rand(0.8, 2),
+      });
+    }
+  }
+
+  // ─── DRAW ──────────────────────────────────────────────────────────────────
+
+  draw() {
+    ctx.clearRect(0, 0, W, H);
+
+    this._drawSky();
+    this._drawRoad();
+    this._drawObstacles();
+    if (this.state === STATE.PLAY || this.state === STATE.DEAD) {
+      this._drawCar();
+    }
+    this._drawParticles();
+    this._drawBeatPulse();
+    if (this.state === STATE.DEAD && this.crashAnim > 0) {
+      this._drawCrashFlash();
+    }
+  }
+
+  _drawSky() {
+    // Sky gradient
+    const skyGrad = ctx.createLinearGradient(0, 0, 0, HORIZON_Y() + 20);
+    skyGrad.addColorStop(0,   COLORS.sky1);
+    skyGrad.addColorStop(0.6, COLORS.sky2);
+    skyGrad.addColorStop(1,   '#300060');
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(0, 0, W, HORIZON_Y() + 20);
+
+    // Stars
+    this.stars.forEach(s => {
+      const pulse = 0.7 + 0.3 * Math.sin(Date.now() * 0.001 * (s.r + 1) + s.x * 10);
+      ctx.beginPath();
+      ctx.arc(s.x * W, s.y * HORIZON_Y(), s.r * pulse, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(255,255,255,${s.bright * pulse})`;
+      ctx.fill();
+    });
+
+    // Retrowave sun
+    const sunX = W * 0.5;
+    const sunY = HORIZON_Y() * 0.68;
+    const sunR = H * 0.1;
+    const sunGrad = ctx.createRadialGradient(sunX, sunY, 0, sunX, sunY, sunR * 1.4);
+    sunGrad.addColorStop(0,   '#ff88cc');
+    sunGrad.addColorStop(0.45, '#ff2288');
+    sunGrad.addColorStop(0.7,  '#cc0066');
+    sunGrad.addColorStop(1,    'transparent');
+    ctx.fillStyle = sunGrad;
+    ctx.beginPath();
+    ctx.arc(sunX, sunY, sunR * 1.4, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Sun horizontal stripes
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(sunX, sunY, sunR, 0, Math.PI * 2);
+    ctx.clip();
+    const stripeCount = 6;
+    for (let i = 0; i < stripeCount; i++) {
+      const sy = sunY + (i / stripeCount) * sunR + (beatPulse * 2);
+      const th = Math.max(1, sunR * 0.07 * (1 - i / stripeCount));
+      ctx.fillStyle = 'rgba(0,0,30,0.55)';
+      ctx.fillRect(sunX - sunR, sy, sunR * 2, th);
+    }
+    ctx.restore();
+  }
+
+  _drawRoad() {
+    const hz = HORIZON_Y();
+    const rb = ROAD_BOTTOM();
+
+    // Road surface
+    const roadGrad = ctx.createLinearGradient(0, hz, 0, rb);
+    roadGrad.addColorStop(0,   '#0a0025');
+    roadGrad.addColorStop(0.5, '#080018');
+    roadGrad.addColorStop(1,   '#100030');
+    ctx.fillStyle = roadGrad;
+    ctx.beginPath();
+    ctx.moveTo(0, hz);
+    ctx.lineTo(W, hz);
+    ctx.lineTo(W, rb);
+    ctx.lineTo(0, rb);
+    ctx.fill();
+
+    // Perspective grid — horizontal lines
+    const gridCount = 14;
+    for (let i = 0; i <= gridCount; i++) {
+      const t   = (i / gridCount) ** 1.6;
+      const y   = lerp(hz, rb, t);
+      const bright = lerp(0.08, 0.35, t) + beatPulse * 0.2;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(W, y);
+      ctx.strokeStyle = `rgba(100,0,255,${bright})`;
+      ctx.lineWidth = lerp(0.5, 1.5, t);
+      ctx.stroke();
+    }
+
+    // Lane separators (perspective-projected)
+    for (let i = 1; i < LANES; i++) {
+      const topX = lerp(W * 0.5, W / LANES * i, 0);
+      const botX = W / LANES * i;
+      ctx.beginPath();
+      ctx.moveTo(lerp(W * 0.5, botX, 0.04), hz);
+      ctx.lineTo(botX, rb);
+      const laneGlow = this.laneFlash[i] > 0 || this.laneFlash[i-1] > 0;
+      ctx.strokeStyle = laneGlow
+        ? `rgba(180,0,255,${0.5 + beatPulse * 0.3})`
+        : `rgba(100,0,255,${0.25 + beatPulse * 0.15})`;
+      ctx.lineWidth = laneGlow ? 2.5 : 1.2;
+      ctx.stroke();
+
+      // Glow pass
+      ctx.shadowBlur  = laneGlow ? 12 : 5;
+      ctx.shadowColor = '#6600ff';
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+    }
+
+    // Road edges
+    [0, W].forEach(ex => {
+      ctx.beginPath();
+      ctx.moveTo(lerp(W * 0.5, ex, 0.04), hz);
+      ctx.lineTo(ex, rb);
+      ctx.strokeStyle = `rgba(200,0,255,${0.55 + beatPulse * 0.3})`;
+      ctx.lineWidth = 2;
+      ctx.shadowBlur  = 10;
+      ctx.shadowColor = COLORS.neonPink;
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+    });
+  }
+
+  _drawObstacles() {
+    this.obstacles.forEach(o => {
+      if (!o.scaleX) return;
+      const w = o.w * o.scaleX;
+      const h = o.h * o.scaleY;
+      const x = o.drawX - w / 2;
+      const y = o.y - h / 2;
+      const alpha = clamp(o.scaleX * 2, 0, 1);
+
+      // Body
+      ctx.globalAlpha = alpha;
+      const grad = ctx.createLinearGradient(x, y, x, y + h);
+      grad.addColorStop(0, o.color);
+      grad.addColorStop(1, 'rgba(0,0,0,0.6)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, h, h * 0.18);
+      ctx.fill();
+
+      // Glow
+      ctx.shadowBlur  = 16 * o.scaleX + beatPulse * 8;
+      ctx.shadowColor = o.color;
+      ctx.strokeStyle = o.color;
+      ctx.lineWidth   = 1.5;
+      ctx.stroke();
+      ctx.shadowBlur  = 0;
+
+      // Warning stripes on top of obstacle
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, h, h * 0.18);
+      ctx.clip();
+      const stripeW = w * 0.18;
+      for (let s = -1; s < w / stripeW + 1; s++) {
+        const sx = x + s * stripeW + (Date.now() * 0.04 % stripeW);
+        ctx.beginPath();
+        ctx.moveTo(sx, y);
+        ctx.lineTo(sx + stripeW * 0.5, y + h);
+        ctx.strokeStyle = `rgba(0,0,0,${0.22 * alpha})`;
+        ctx.lineWidth = stripeW * 0.5;
+        ctx.stroke();
+      }
+      ctx.restore();
+      ctx.globalAlpha = 1;
+    });
+  }
+
+  _drawCar() {
+    const cx = this.carX;
+    const cy = CAR_Y();
+    const cw = CAR_W();
+    const ch = CAR_H();
+    const crash = this.state === STATE.DEAD;
+
+    ctx.save();
+    if (crash) {
+      ctx.translate(cx, cy);
+      ctx.rotate(rand(-0.08, 0.08) * this.crashAnim);
+      ctx.translate(-cx, -cy);
+    }
+
+    // Ground reflection
+    const reflGrad = ctx.createLinearGradient(cx - cw * 0.5, cy + ch * 0.5, cx - cw * 0.5, cy + ch * 1.1);
+    reflGrad.addColorStop(0, 'rgba(0,200,255,0.18)');
+    reflGrad.addColorStop(1, 'transparent');
+    ctx.fillStyle = reflGrad;
+    ctx.save();
+    ctx.scale(1, -0.35);
+    ctx.translate(0, -(cy + ch * 0.5) * 2 - ch);
+    ctx.fillRect(cx - cw * 0.42, cy, cw * 0.84, ch * 0.7);
+    ctx.restore();
+
+    // Car body
+    const bodyGrad = ctx.createLinearGradient(cx - cw * 0.5, cy - ch * 0.5, cx + cw * 0.5, cy + ch * 0.5);
+    bodyGrad.addColorStop(0,   '#003355');
+    bodyGrad.addColorStop(0.4, COLORS.car);
+    bodyGrad.addColorStop(0.7, '#004466');
+    bodyGrad.addColorStop(1,   '#001122');
+    ctx.fillStyle = bodyGrad;
+    ctx.shadowBlur  = 20 + beatPulse * 14;
+    ctx.shadowColor = COLORS.carGlow;
+    ctx.beginPath();
+    ctx.roundRect(cx - cw * 0.44, cy - ch * 0.48, cw * 0.88, ch, ch * 0.22);
+    ctx.fill();
+
+    // Windshield
+    ctx.fillStyle = 'rgba(0,200,255,0.22)';
+    ctx.beginPath();
+    ctx.roundRect(cx - cw * 0.26, cy - ch * 0.44, cw * 0.52, ch * 0.38, ch * 0.1);
+    ctx.fill();
+
+    // Neon underline
+    ctx.shadowBlur  = 10 + beatPulse * 12;
+    ctx.shadowColor = COLORS.neonPink;
+    ctx.strokeStyle = COLORS.neonPink;
+    ctx.lineWidth   = 2;
+    ctx.beginPath();
+    ctx.moveTo(cx - cw * 0.38, cy + ch * 0.44);
+    ctx.lineTo(cx + cw * 0.38, cy + ch * 0.44);
+    ctx.stroke();
+
+    // Headlights
+    [cx - cw * 0.32, cx + cw * 0.32].forEach(hx => {
+      ctx.shadowBlur  = 14 + beatPulse * 8;
+      ctx.shadowColor = COLORS.neonCyan;
+      ctx.fillStyle   = COLORS.neonCyan;
+      ctx.beginPath();
+      ctx.ellipse(hx, cy - ch * 0.38, cw * 0.06, ch * 0.06, 0, 0, Math.PI * 2);
+      ctx.fill();
+    });
+
+    ctx.shadowBlur = 0;
+    ctx.restore();
+
+    // Trail
+    this._drawTrail(cx, cy, cw, ch);
+  }
+
+  _drawTrail(cx, cy, cw, ch) {
+    const trailLen = 7;
+    for (let i = 1; i <= trailLen; i++) {
+      const t = i / trailLen;
+      ctx.globalAlpha = (1 - t) * 0.22;
+      ctx.fillStyle   = COLORS.carGlow;
+      ctx.beginPath();
+      ctx.roundRect(
+        cx - cw * 0.44 * (1 - t * 0.3),
+        cy - ch * 0.48 + i * (H * 0.014),
+        cw * 0.88 * (1 - t * 0.3),
+        ch * (1 - t * 0.5),
+        ch * 0.22
+      );
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  _drawParticles() {
+    this.particles.forEach(p => {
+      ctx.globalAlpha = p.life;
+      ctx.shadowBlur  = 8;
+      ctx.shadowColor = p.color;
+      ctx.fillStyle   = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r * p.life, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    ctx.globalAlpha = 1;
+    ctx.shadowBlur  = 0;
+  }
+
+  _drawBeatPulse() {
+    if (this.screenPulse <= 0) return;
+    const a = this.screenPulse * 0.08;
+    ctx.fillStyle = `rgba(100,0,255,${a})`;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  _drawCrashFlash() {
+    ctx.fillStyle = `rgba(255,50,50,${this.crashAnim * 0.45})`;
+    ctx.fillRect(0, 0, W, H);
+  }
+}
+
+// ─── MAIN LOOP ────────────────────────────────────────────────────────────────
+let game;
+
+function loop(ts) {
+  const dt = Math.min((ts - (game.lastTime || ts)) / 1000, 0.05);
+  game.lastTime = ts;
+  game.update(dt);
+  game.draw();
+  requestAnimationFrame(loop);
+}
+
+function init() {
+  resize();
+  game = new Game();
+  requestAnimationFrame(loop);
+}
+
+// ─── INPUT ────────────────────────────────────────────────────────────────────
+
+// Screen overlay tap (menu / retry)
+document.getElementById('screen-overlay').addEventListener('pointerdown', () => {
+  if (game.state === STATE.MENU || game.state === STATE.DEAD) {
+    game.start();
+  }
+});
+
+// Tap zones (in-game)
+document.getElementById('tap-left').addEventListener('pointerdown',  () => game.move(-1));
+document.getElementById('tap-right').addEventListener('pointerdown', () => game.move(+1));
+
+// Swipe support
+let swipeStartX = null;
+let swipeStartY = null;
+const SWIPE_THRESHOLD = 28;
+
+canvas.addEventListener('pointerdown', e => {
+  if (game.state !== STATE.PLAY) return;
+  swipeStartX = e.clientX;
+  swipeStartY = e.clientY;
+});
+
+canvas.addEventListener('pointermove', e => {
+  if (swipeStartX === null || game.state !== STATE.PLAY) return;
+  const dx = e.clientX - swipeStartX;
+  const dy = Math.abs(e.clientY - swipeStartY);
+  if (Math.abs(dx) > SWIPE_THRESHOLD && dy < Math.abs(dx)) {
+    game.move(dx > 0 ? 1 : -1);
+    swipeStartX = null;
+  }
+});
+
+canvas.addEventListener('pointerup', () => { swipeStartX = null; });
+
+// Keyboard
+document.addEventListener('keydown', e => {
+  if (game.state === STATE.MENU || game.state === STATE.DEAD) {
+    if (e.key === ' ' || e.key === 'Enter') { game.start(); return; }
+  }
+  if (game.state === STATE.PLAY) {
+    if (e.key === 'ArrowLeft'  || e.key === 'a' || e.key === 'A') game.move(-1);
+    if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') game.move(+1);
+  }
+});
+
+init();
+</script>
+</body>
+</html>
